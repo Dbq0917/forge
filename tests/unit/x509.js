@@ -2921,4 +2921,189 @@ var UTIL = require('../../lib/util');
 
     return PKI.verifyCertificateChain(PKI.createCaStore([rootCert]), chain);
   }
+
+  describe('PEM certificate bundles', function() {
+    var keys;
+    var rootPem;
+    var intermediatePem;
+    var leafPem;
+
+    function issue(subject, issuer, serial, isCA) {
+      var cert = PKI.createCertificate();
+      cert.publicKey = keys.publicKey;
+      cert.serialNumber = '0' + serial;
+      cert.validity.notBefore = new Date();
+      cert.validity.notAfter = new Date();
+      cert.validity.notAfter.setFullYear(
+        cert.validity.notBefore.getFullYear() + 1);
+      cert.setSubject([{name: 'commonName', value: subject}]);
+      cert.setIssuer([{name: 'commonName', value: issuer}]);
+      var extensions = [];
+      if(isCA) {
+        extensions.push({name: 'basicConstraints', cA: true});
+      }
+      cert.setExtensions(extensions);
+      cert.sign(keys.privateKey, MD.sha256.create());
+      return PKI.certificateToPem(cert);
+    }
+
+    before(function() {
+      keys = PKI.rsa.generateKeyPair(1024);
+      rootPem = issue('bundle-root', 'bundle-root', 1, true);
+      intermediatePem = issue('bundle-intermediate', 'bundle-root', 2, true);
+      leafPem = issue('bundle-leaf', 'bundle-intermediate', 3, false);
+    });
+
+    it('parses every certificate in a PEM bundle', function() {
+      var bundle = leafPem + intermediatePem + rootPem;
+      var certs = PKI.certificatesFromPem(bundle);
+      ASSERT.equal(certs.length, 3);
+      ASSERT.equal(certs[0].subject.getField('CN').value, 'bundle-leaf');
+      ASSERT.equal(certs[1].subject.getField('CN').value,
+        'bundle-intermediate');
+      ASSERT.equal(certs[2].subject.getField('CN').value, 'bundle-root');
+    });
+
+    it('keeps certificateFromPem returning the first bundle entry',
+      function() {
+        var bundle = leafPem + intermediatePem + rootPem;
+        var cert = PKI.certificateFromPem(bundle);
+        ASSERT.equal(cert.subject.getField('CN').value, 'bundle-leaf');
+      });
+
+    it('accepts a bundle string when building a CA store', function() {
+      var caStore = PKI.createCaStore([intermediatePem + rootPem]);
+      ASSERT.equal(caStore.listAllCertificates().length, 2);
+      var leaf = PKI.certificateFromPem(leafPem);
+      var intermediate = PKI.certificateFromPem(intermediatePem);
+      ASSERT.equal(
+        PKI.verifyCertificateChain(caStore, [leaf, intermediate]), true);
+    });
+  });
+
+  describe('unordered certificate chains', function() {
+    var keys;
+    var root;
+    var intermediate;
+    var leaf;
+    var caStore;
+
+    function issue(subject, issuer, serial, isCA) {
+      var cert = PKI.createCertificate();
+      cert.publicKey = keys.publicKey;
+      cert.serialNumber = '0' + serial;
+      cert.validity.notBefore = new Date();
+      cert.validity.notAfter = new Date();
+      cert.validity.notAfter.setFullYear(
+        cert.validity.notBefore.getFullYear() + 1);
+      cert.setSubject([{name: 'commonName', value: subject}]);
+      cert.setIssuer([{name: 'commonName', value: issuer}]);
+      var extensions = [];
+      if(isCA) {
+        extensions.push({name: 'basicConstraints', cA: true});
+      }
+      cert.setExtensions(extensions);
+      cert.sign(keys.privateKey, MD.sha256.create());
+      return PKI.certificateFromPem(PKI.certificateToPem(cert));
+    }
+
+    before(function() {
+      keys = PKI.rsa.generateKeyPair(1024);
+      root = issue('order-root', 'order-root', 1, true);
+      intermediate = issue('order-intermediate', 'order-root', 2, true);
+      leaf = issue('order-leaf', 'order-intermediate', 3, false);
+      caStore = PKI.createCaStore([root]);
+    });
+
+    it('verifies a chain supplied in reverse order', function() {
+      ASSERT.equal(
+        PKI.verifyCertificateChain(caStore, [intermediate, leaf]), true);
+    });
+
+    it('verifies a chain with a duplicated certificate', function() {
+      ASSERT.equal(PKI.verifyCertificateChain(
+        caStore, [leaf, intermediate, leaf]), true);
+    });
+
+    it('verifies a shuffled chain containing the root', function() {
+      ASSERT.equal(PKI.verifyCertificateChain(
+        caStore, [intermediate, root, leaf]), true);
+    });
+
+    it('still rejects a chain without a trusted anchor', function() {
+      ASSERT.throws(function() {
+        PKI.verifyCertificateChain(PKI.createCaStore(), [leaf, intermediate]);
+      }, function(err) {
+        return err.error === PKI.certificateError.unknown_ca;
+      });
+    });
+  });
+
+  describe('hostname verification', function() {
+    var keys;
+
+    function certWithNames(cn, altNames) {
+      var cert = PKI.createCertificate();
+      cert.publicKey = keys.publicKey;
+      cert.serialNumber = '01';
+      cert.validity.notBefore = new Date();
+      cert.validity.notAfter = new Date();
+      cert.validity.notAfter.setFullYear(
+        cert.validity.notBefore.getFullYear() + 1);
+      cert.setSubject([{name: 'commonName', value: cn}]);
+      cert.setIssuer([{name: 'commonName', value: cn}]);
+      var extensions = [];
+      if(altNames) {
+        extensions.push({name: 'subjectAltName', altNames: altNames});
+      }
+      cert.setExtensions(extensions);
+      cert.sign(keys.privateKey, MD.sha256.create());
+      return PKI.certificateFromPem(PKI.certificateToPem(cert));
+    }
+
+    before(function() {
+      keys = PKI.rsa.generateKeyPair(1024);
+    });
+
+    it('matches a common name when no SAN is present', function() {
+      var cert = certWithNames('example.com');
+      ASSERT.equal(PKI.verifyHostname(cert, 'example.com'), true);
+      ASSERT.equal(PKI.verifyHostname(cert, 'EXAMPLE.com'), true);
+      ASSERT.equal(PKI.verifyHostname(cert, 'evil.com'), false);
+      ASSERT.equal(PKI.verifyHostname(cert, 'www.example.com'), false);
+    });
+
+    it('matches wildcard and exact dNSName SAN entries', function() {
+      var cert = certWithNames('ignored.example', [
+        {type: 2, value: '*.example.com'},
+        {type: 2, value: 'foo.org'}
+      ]);
+      ASSERT.equal(PKI.verifyHostname(cert, 'www.example.com'), true);
+      ASSERT.equal(PKI.verifyHostname(cert, 'foo.org'), true);
+      ASSERT.equal(PKI.verifyHostname(cert, 'example.com'), false);
+      ASSERT.equal(PKI.verifyHostname(cert, 'a.b.example.com'), false);
+      ASSERT.equal(PKI.verifyHostname(cert, 'evil.org'), false);
+    });
+
+    it('matches iPAddress SAN entries exactly', function() {
+      var cert = certWithNames('ip.example', [
+        {type: 7, ip: '10.0.0.1'}
+      ]);
+      ASSERT.equal(PKI.verifyHostname(cert, '10.0.0.1'), true);
+      ASSERT.equal(PKI.verifyHostname(cert, '10.0.0.2'), false);
+    });
+
+    it('rejects a host mismatch through verifyCertificateChain', function() {
+      var cert = certWithNames('example.com');
+      var caStore = PKI.createCaStore([cert]);
+      ASSERT.equal(PKI.verifyCertificateChain(caStore, [cert],
+        {hostname: 'example.com'}), true);
+      ASSERT.throws(function() {
+        PKI.verifyCertificateChain(caStore, [cert],
+          {hostname: 'evil.com'});
+      }, function(err) {
+        return err.error === PKI.certificateError.bad_certificate;
+      });
+    });
+  });
 })();

@@ -284,6 +284,27 @@ var UTIL = require('../../lib/util');
 
     (function() {
       var tests = [{
+        // GeneralizedTime without seconds (legal in BER)
+        in: '205601010000Z',
+        out: Date.parse('2056-01-01T00:00:00Z')
+      }, {
+        in: '205601010000+0200',
+        out: Date.parse('2055-12-31T22:00:00Z')
+      }, {
+        in: '205601010000-0200',
+        out: Date.parse('2056-01-01T02:00:00Z')
+      }];
+      tests.forEach(function(test) {
+        it('should convert generalized time without seconds "' + test.in +
+          '" to a Date', function() {
+          var d = ASN1.generalizedTimeToDate(test.in);
+          ASSERT.equal(d.getTime(), test.out);
+        });
+      });
+    })();
+
+    (function() {
+      var tests = [{
         in: 'Jan 1 1949 00:00:00 GMT',
         out: '19490101000000Z'
       }, {

@@ -201,6 +201,42 @@ var PEM = require('../../lib/pem');
       });
     });
 
+    it('should stream every message through eachMessage', function() {
+      var bundle = '-----BEGIN A-----\nQUJD\n-----END A-----\n' +
+        '-----BEGIN B-----\r\nREVG\r\n-----END B-----\r\n';
+      var streamed = [];
+      PEM.eachMessage(bundle, function(msg) {
+        streamed.push(msg);
+      });
+      var decoded = PEM.decode(bundle);
+      ASSERT.equal(streamed.length, decoded.length);
+      for(var i = 0; i < decoded.length; ++i) {
+        ASSERT.deepEqual(streamed[i], decoded[i]);
+      }
+    });
+
+    it('should fall back to the general scanner for headed messages',
+      function() {
+        var headed = '-----BEGIN A-----\r\n' +
+          'Proc-Type: 4,ENCRYPTED\r\n' +
+          'DEK-Info: DES-CBC,ABCD\r\n\r\n' +
+          'QUJD\r\n-----END A-----\r\n';
+        var seen = [];
+        PEM.eachMessage(headed, function(msg) {
+          seen.push(msg);
+        });
+        ASSERT.equal(seen.length, 1);
+        ASSERT.equal(seen[0].procType.type, 'ENCRYPTED');
+        ASSERT.equal(seen[0].dekInfo.algorithm, 'DES-CBC');
+        ASSERT.equal(seen[0].body, 'ABC');
+      });
+
+    it('eachMessage should reject input without a PEM message', function() {
+      ASSERT.throws(function() {
+        PEM.eachMessage('not a pem message', function() {});
+      }, /Invalid PEM formatted message/);
+    });
+
     describe('GHSA-7wch-p9px-956x ReDoS checks', function() {
       // see GHSA-7wch-p9px-956x and PoC in /tests/pocs/
       // the previous regular expressions took minutes on each input below
